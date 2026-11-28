@@ -28,6 +28,11 @@ for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.l
   [[ -f "$f" ]] || continue
   sed -i -E 's#raspbian\.raspberrypi\.(com|org)/raspbian#ftp.acc.umu.se/mirror/raspbian/raspbian#' "$f"
 done
+# Vänta på dpkg-låset i stället för att avbryta. Vid första start kör ofta
+# apt-daily/unattended-upgrades samtidigt som skriptet.
+cat > /etc/apt/apt.conf.d/50aiwa-lock-timeout <<EOF
+DPkg::Lock::Timeout "600";
+EOF
 
 echo "== 1/6 Paket =="
 apt-get update
@@ -284,13 +289,29 @@ EOF
 echo "== 6/6 Comitup (byta Wi-Fi utan dator) =="
 COMITUP_DEB=davesteele-comitup-apt-source_1.3_all.deb
 curl -fsSL -o "/tmp/$COMITUP_DEB" "https://davesteele.github.io/comitup/deb/$COMITUP_DEB"
-dpkg -i "/tmp/$COMITUP_DEB"
+# apt-get i stället för dpkg -i, så att väntan på dpkg-låset gäller.
+apt-get install -y "/tmp/$COMITUP_DEB"
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y comitup
 cat > /etc/comitup.conf <<EOF
 ap_name: $SLUG
 EOF
+# Comitup ska vänta på wlan0. Startar den före Wi-Fi-drivrutinen hittar den inget
+# nät, går direkt till hotspot och provar inte sparade nät igen på flera minuter.
+mkdir -p /etc/systemd/system/comitup.service.d
+cat > /etc/systemd/system/comitup.service.d/wait-wlan0.conf <<EOF
+[Unit]
+Wants=sys-subsystem-net-devices-wlan0.device
+After=sys-subsystem-net-devices-wlan0.device
+EOF
+systemctl daemon-reload
 systemctl enable comitup
+
+# cloud-init (från Raspberry Pi Imager) behövs bara vid första start och tar
+# omkring 35 s vid varje uppstart på Zero W.
+if [[ -d /etc/cloud ]]; then
+  touch /etc/cloud/cloud-init.disabled
+fi
 
 echo
 echo "Klart. Startar om om 5 sekunder. Därefter syns \"$NAME\" som AirPlay-högtalare."
